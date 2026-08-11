@@ -63,6 +63,7 @@ const MISSOES = [
   { id: 'ovo',      icone: '🥚', titulo: 'Pegue um ovinho no chão', alvo: 1, evento: 'pegouOvo',   premio: 3, onde: 'ovo' },
   { id: 'fruta',    icone: '🍎', titulo: 'Pegue 2 frutinhas que caíram', alvo: 2, evento: 'colheuFruta', premio: 4, onde: 'fruta' },
   { id: 'peixe',    icone: '🐟', titulo: 'Pesque 1 peixinho no lago!', alvo: 1, evento: 'pescou', premio: 4, onde: 'pesca' },
+  { id: 'cogumelo', icone: '🍄', titulo: 'Colha um cogumelo na floresta!', alvo: 1, evento: 'colheuCogumelo', premio: 4, onde: 'floresta' },
   { id: 'camisa',   icone: '👕', titulo: 'Ache a camisa do Nenão', alvo: 1, evento: 'achouCamisa', premio: 5, onde: 'camisa' },
   { id: 'colher5',  icone: '🧺', titulo: 'Colha 5 plantinhas',  alvo: 5, evento: 'colheu',         premio: 5, onde: 'canteiros' },
 ];
@@ -424,7 +425,7 @@ function alturaTerreno(x, z) {
   return ondula * fator;
 }
 {
-  const g = new THREE.PlaneGeometry(80, 80, 96, 96);
+  const g = new THREE.PlaneGeometry(110, 110, 120, 120);
   const pos = g.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     // o plano é girado -90° em X, então o y local vira -z do mundo
@@ -446,9 +447,14 @@ function alturaTerreno(x, z) {
 // Colinas em camadas: as de trás mais claras, dando a leitura de
 // profundidade em faixas que a referência usa. São decorativas — viram
 // obstáculo mais abaixo, senão dá para entrar dentro delas.
+// As duas primeiras eram cenário de fundo "além da borda do mundo" de
+// quando o norte terminava em z=-27.5. A floresta empurrou o limite
+// jogável para z=-52, e essas colinas (raio 12 e 15) ficaram literalmente
+// dentro dela, furando o chão real por até 4 unidades — reposicionadas
+// para além do novo limite norte, mantendo o mesmo x.
 const COLINAS = [
-  [-24, -26, 12, PALETA.gramaClara, 0.38],
-  [14, -30, 15, PALETA.gramaClara, 0.34],
+  [-24, -66, 12, PALETA.gramaClara, 0.38],
+  [14, -70, 15, PALETA.gramaClara, 0.34],
   [34, -14, 11, PALETA.gramaClara, 0.36],
   [-34, -8, 10, PALETA.gramaClara, 0.36],
   [-16, -18, 8, PALETA.grama, 0.44],
@@ -1242,15 +1248,511 @@ function cerca(x, z, rotY, comp = 3) {
 }
 // cerca acompanhando os limites do mapa ampliado
 for (let i = -9; i <= 9; i++) cerca(i * 3, 19.5, 0);        // sul
-for (let i = -9; i <= 9; i++) cerca(i * 3, -27.5, 0);       // norte
+// norte: deixa um vão no centro (i de -2 a 2) por onde passa o caminho da floresta
+for (let i = -9; i <= -3; i++) cerca(i * 3, -27.5, 0);
+for (let i = 3; i <= 9; i++) cerca(i * 3, -27.5, 0);
 for (let i = -9; i <= 6; i++) cerca(-27.5, i * 3, Math.PI / 2);  // oeste
 for (let i = -9; i <= 6; i++) cerca(27.5, i * 3, Math.PI / 2);   // leste
 
+// ── Caminho de terra até a floresta ────────────────────────────
+// Trilha sinuosa que sai do vão da cerca norte (z=-27) e serpenteia
+// até a entrada da floresta (z=-33). Feita de discos de terra achatados
+// sobrepostos, acompanhando o relevo.
+const CAMINHO_PONTOS = [
+  [0, -26], [0.5, -27.5], [1.2, -29], [1.5, -30.5], [1.2, -32], [0.5, -33.5], [0, -35],
+];
+{
+  const mTerra = mat(PALETA.terra, { roughness: 1 });
+  for (let i = 0; i < CAMINHO_PONTOS.length - 1; i++) {
+    const [x1, z1] = CAMINHO_PONTOS[i];
+    const [x2, z2] = CAMINHO_PONTOS[i + 1];
+    const passos = 6;
+    for (let p = 0; p < passos; p++) {
+      const t = p / passos;
+      const x = x1 + (x2 - x1) * t;
+      const z = z1 + (z2 - z1) * t;
+      const disco = new THREE.Mesh(new THREE.CircleGeometry(1.1, 12), mTerra);
+      disco.rotation.x = -Math.PI / 2;
+      disco.position.set(x, alturaTerreno(x, z) + 0.015, z);
+      disco.receiveShadow = true;
+      mundo.add(disco);
+    }
+  }
+}
+
+// ── Floresta encantada ─────────────────────────────────────────
+// Bosque denso ao norte, com árvores agrupadas, cogumelos mágicos,
+// vaga-lumes e uma clareira com tronco caído.
+const FLORESTA_CENTRO = new THREE.Vector3(0, 0, -42);
+const FLORESTA_RAIO = 15;
+
+// árvores da floresta (mais juntas que as da fazenda)
+const ARVORES_FLORESTA = [
+  // anel de entrada (mais espalhado)
+  [-12, -32], [-10, -34], [-8, -33], [-6, -31], [6, -31], [8, -33], [10, -34], [12, -32],
+  [-14, -36], [14, -36], [-15, -40], [15, -40], [-14, -44], [14, -44], [-13, -48], [13, -48],
+  // bordas leste/oeste
+  [-12, -46], [-11, -50], [12, -46], [11, -50], [-15, -34], [15, -34],
+  // centro (núcleo denso)
+  [-6, -35], [-4, -37], [-7, -39], [-5, -42], [-8, -44], [-3, -45],
+  [6, -35], [4, -37], [7, -39], [5, -42], [8, -44], [3, -45],
+  [-2, -34], [2, -34], [-1, -37], [1, -37], [-2, -41], [2, -41],
+  [-6, -46], [6, -46], [0, -47], [-4, -47], [4, -47],
+  // interior adicional
+  [-5, -38], [5, -38], [-3, -40], [3, -40], [-1, -43], [1, -43], [-4, -44], [4, -44],
+  [-7, -43], [7, -43], [-9, -36], [9, -36], [-9, -42], [9, -42],
+  // fundo da floresta (norte)
+  [-9, -49], [9, -49], [-5, -51], [5, -51], [0, -50], [2, -49], [-2, -50], [-7, -51], [7, -51],
+];
+for (const [x, z] of ARVORES_FLORESTA) {
+  arvore(x, z, 0.9 + Math.random() * 0.4);
+}
+
+// cogumelos mágicos colhíveis
+const cogumelos = [];
+function criarCogumelo(x, z) {
+  const g = new THREE.Group();
+  const cor = [0xd8382c, 0xe8a020, 0x8a5ad8, 0xe85a8a][Math.floor(Math.random() * 4)];
+  const haste = cilindro(0.05, 0.07, 0.22, mat(0xf2ede1, { roughness: 0.8 }), 8);
+  haste.position.y = 0.11;
+  g.add(haste);
+  const chap = esfera(0.16, mat(cor, { roughness: 0.6 }), 0.55);
+  chap.position.y = 0.24;
+  g.add(chap);
+  // bolinhas brancas no chapéu
+  for (let i = 0; i < 5; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const r = 0.05 + Math.random() * 0.07;
+    const b = esfera(0.025, mat(0xffffff, { roughness: 0.5 }), 0.8);
+    b.position.set(Math.cos(a) * r, 0.30, Math.sin(a) * r);
+    g.add(b);
+  }
+  g.position.set(x, alturaTerreno(x, z), z);
+  g.userData = { tipo: 'cogumelo' };
+  mundo.add(g);
+  cogumelos.push({ node: g, cor });
+  return g;
+}
+for (const [x, z] of [
+  [-3, -36], [3, -38], [-5, -39], [5, -41], [-1, -43], [2, -44], [-6, -42], [6, -36],
+  [-9, -40], [9, -38], [-11, -43], [10, -45], [-8, -47], [8, -49], [-3, -48], [4, -46],
+  [-13, -38], [12, -42], [-10, -46], [0, -51],
+]) {
+  criarCogumelo(x, z);
+}
+
+function colherCogumelo(node) {
+  const i = cogumelos.findIndex(c => c.node === node);
+  if (i < 0) return;
+  mundo.remove(node);
+  cogumelos.splice(i, 1);
+  estado.cogumelosColhidos = (estado.cogumelosColhidos || 0) + 1;
+  estado.cesta++;
+  estado.estrelas += 2;
+  salvar(); atualizarHUD();
+  falar('Colhi um cogumelo mágico! 🍄✨', 2600);
+  avancar('colheuCogumelo');
+}
+
+// vaga-lumes mágicos
+const vagalumes = [];
+function criarVagalume(x, z) {
+  const g = new THREE.Group();
+  const luz = esfera(0.05, new THREE.MeshBasicMaterial({ color: 0xffe97a }), 1);
+  g.add(luz);
+  const halo = esfera(0.12, new THREE.MeshBasicMaterial({ color: 0xffe97a, transparent: true, opacity: 0.35 }), 1);
+  g.add(halo);
+  g.position.set(x, 1.2, z);
+  mundo.add(g);
+  vagalumes.push({
+    node: g, fase: Math.random() * 6,
+    alvo: new THREE.Vector3(x, 1.2, z),
+  });
+}
+for (let i = 0; i < 25; i++) {
+  const a = Math.random() * Math.PI * 2;
+  const r = Math.random() * FLORESTA_RAIO;
+  criarVagalume(FLORESTA_CENTRO.x + Math.cos(a) * r, FLORESTA_CENTRO.z + Math.sin(a) * r);
+}
+
+function atualizarVagalumes(dt, t) {
+  for (const v of vagalumes) {
+    if (v.node.position.distanceTo(v.alvo) < 0.3 || Math.random() < dt * 0.3) {
+      v.alvo.set(
+        FLORESTA_CENTRO.x + (Math.random() - 0.5) * FLORESTA_RAIO * 2,
+        0.8 + Math.random() * 1.6,
+        FLORESTA_CENTRO.z + (Math.random() - 0.5) * FLORESTA_RAIO * 2
+      );
+    }
+    v.node.position.lerp(v.alvo, Math.min(1, dt * 1.2));
+    v.node.position.y += Math.sin(t * 2 + v.fase) * dt * 0.3;
+    // brilho pulsante
+    const k = 0.7 + Math.sin(t * 3 + v.fase) * 0.3;
+    v.node.scale.setScalar(k);
+  }
+}
+
+// clareira com tronco caído
+{
+  const g = new THREE.Group();
+  // tronco caído
+  const tronco = cilindro(0.22, 0.22, 2.6, mat(PALETA.tronco, { roughness: 0.95 }), 10);
+  tronco.rotation.z = Math.PI / 2;
+  tronco.position.set(0, 0.22, -42);
+  g.add(tronco);
+  // toco onde sentar
+  const toco = cilindro(0.2, 0.24, 0.4, mat(PALETA.tronco, { roughness: 0.95 }), 10);
+  toco.position.set(1.6, 0.2, -40.5);
+  g.add(toco);
+  // pedrinhas
+  for (const [px, pz] of [[-1.5, -40.5], [1.2, -43.5], [-0.8, -44]]) {
+    const pedra = esfera(0.12, mat(0x9a9a9a, { roughness: 0.9 }), 0.7);
+    pedra.position.set(px, 0.08, pz);
+    g.add(pedra);
+  }
+  mundo.add(g);
+}
+
+// ── Animais da floresta ────────────────────────────────────────
+// Bichinhos selvagens que vivem na mata: coelho, veado, coruja e
+// raposa. Cada um tem modelo próprio e IA de passeio dentro da
+// floresta — e fogem correndo quando alguém chega perto.
+function criarCoelho() {
+  const g = new THREE.Group();
+  const mPelo = matPelo(0xd8c9a0, 0x9c8a63, 0xf0e6c8);
+  const mBarriga = mat(0xf5efe2, { roughness: 0.9 });
+  // corpo
+  const corpo = esfera(0.16, mPelo, 0.9);
+  corpo.scale.z = 1.35;
+  corpo.position.y = 0.14;
+  g.add(corpo);
+  // barriga clara
+  const barriga = esfera(0.10, mBarriga, 0.7);
+  barriga.scale.z = 1.1;
+  barriga.position.set(0, 0.10, 0.14);
+  g.add(barriga);
+  // cabeça
+  const cabeca = esfera(0.10, mPelo, 0.95);
+  cabeca.position.set(0, 0.25, 0.20);
+  g.add(cabeca);
+  // orelhas compridas
+  for (const lado of [-1, 1]) {
+    const orelha = esfera(0.05, mPelo, 0.6);
+    orelha.scale.set(0.5, 2.2, 1);
+    orelha.position.set(lado * 0.055, 0.40, 0.16);
+    orelha.rotation.z = lado * 0.15;
+    g.add(orelha);
+    const dentro = esfera(0.03, mat(0xf0a8a8, { roughness: 0.8 }), 0.5);
+    dentro.scale.set(0.4, 1.8, 0.8);
+    dentro.position.set(lado * 0.06, 0.40, 0.19);
+    g.add(dentro);
+  }
+  // olhos
+  for (const lado of [-1, 1]) {
+    const o = esfera(0.018, mat(0x1a1a1a, { roughness: 0.3 }));
+    o.position.set(lado * 0.04, 0.28, 0.29);
+    g.add(o);
+  }
+  // nariz
+  const nariz = esfera(0.02, mat(0xee8a8a, { roughness: 0.5 }), 0.8);
+  nariz.position.set(0, 0.24, 0.30);
+  g.add(nariz);
+  // rabo
+  const rabo = esfera(0.05, mBarriga, 0.8);
+  rabo.position.set(0, 0.16, -0.18);
+  g.add(rabo);
+  return g;
+}
+
+function criarVeado() {
+  const g = new THREE.Group();
+  const mPelo = matPelo(0xb08050, 0x7a5230, 0xd8b080);
+  const mClaro = mat(0xe8d8b8, { roughness: 0.9 });
+  const mChape = mat(0x8a5a30, { roughness: 0.9 });
+  // corpo
+  const corpo = esfera(0.26, mPelo, 0.8);
+  corpo.scale.z = 1.5;
+  corpo.position.y = 0.42;
+  g.add(corpo);
+  // barriga clara
+  const barriga = esfera(0.16, mClaro, 0.7);
+  barriga.scale.z = 1.3;
+  barriga.position.set(0, 0.36, 0.18);
+  g.add(barriga);
+  // pescoço
+  const pescoco = cilindro(0.07, 0.09, 0.5, mPelo, 10);
+  pescoco.position.set(0, 0.78, 0.24);
+  g.add(pescoco);
+  // cabeça
+  const cabeca = esfera(0.13, mPelo, 0.9);
+  cabeca.position.set(0, 1.02, 0.36);
+  g.add(cabeca);
+  // focinho claro
+  const focinho = esfera(0.07, mClaro, 0.8);
+  focinho.scale.z = 1.3;
+  focinho.position.set(0, 0.98, 0.50);
+  g.add(focinho);
+  // nariz
+  const nariz = esfera(0.025, mat(0x2a1e14, { roughness: 0.5 }), 0.8);
+  nariz.position.set(0, 0.97, 0.57);
+  g.add(nariz);
+  // olhos
+  for (const lado of [-1, 1]) {
+    const o = esfera(0.02, mat(0x1a1a1a, { roughness: 0.3 }));
+    o.position.set(lado * 0.05, 1.05, 0.44);
+    g.add(o);
+  }
+  // orelhas
+  for (const lado of [-1, 1]) {
+    const or = esfera(0.045, mPelo, 0.5);
+    or.scale.set(0.6, 1.8, 1);
+    or.position.set(lado * 0.075, 1.17, 0.30);
+    or.rotation.z = lado * 0.3;
+    g.add(or);
+  }
+  // chifres
+  for (const lado of [-1, 1]) {
+    const galho = cilindro(0.012, 0.02, 0.28, mChape, 6);
+    galho.position.set(lado * 0.055, 1.25, 0.33);
+    galho.rotation.z = lado * 0.3;
+    g.add(galho);
+  }
+  // cauda
+  const cauda = esfera(0.06, mClaro, 0.6);
+  cauda.position.set(0, 0.66, -0.38);
+  g.add(cauda);
+  // pernas finas
+  for (const [sx, sz] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) {
+    const perna = cilindro(0.025, 0.03, 0.42, mPelo, 8);
+    perna.position.set(sx * 0.14, 0.21, sz * 0.30);
+    g.add(perna);
+  }
+  return g;
+}
+
+function criarRaposa() {
+  const g = new THREE.Group();
+  const mPelo = matPelo(0xe07838, 0xa85228, 0xffa060);
+  const mBranco = mat(0xf5efdd, { roughness: 0.9 });
+  const mEscuro = mat(0x3a2a20, { roughness: 0.9 });
+  // corpo
+  const corpo = esfera(0.20, mPelo, 0.85);
+  corpo.scale.z = 1.6;
+  corpo.position.y = 0.24;
+  g.add(corpo);
+  // peito branco
+  const peito = esfera(0.10, mBranco, 0.8);
+  peito.scale.z = 1.2;
+  peito.position.set(0, 0.20, 0.24);
+  g.add(peito);
+  // cabeça
+  const cabeca = esfera(0.12, mPelo, 0.9);
+  cabeca.position.set(0, 0.40, 0.34);
+  g.add(cabeca);
+  // focinho branco
+  const focinho = esfera(0.05, mBranco, 0.7);
+  focinho.scale.z = 1.6;
+  focinho.position.set(0, 0.38, 0.50);
+  g.add(focinho);
+  // nariz escuro
+  const nariz = esfera(0.025, mEscuro, 0.8);
+  nariz.position.set(0, 0.37, 0.56);
+  g.add(nariz);
+  // orelhas pontudas
+  for (const lado of [-1, 1]) {
+    const orelha = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.14, 4), mEscuro);
+    orelha.position.set(lado * 0.07, 0.55, 0.30);
+    orelha.rotation.z = lado * 0.2;
+    g.add(orelha);
+  }
+  // olhos
+  for (const lado of [-1, 1]) {
+    const o = esfera(0.02, mat(0x1a1a1a, { roughness: 0.3 }));
+    o.position.set(lado * 0.05, 0.44, 0.44);
+    g.add(o);
+  }
+  // cauda grande com ponta branca
+  const cauda = cilindro(0.06, 0.10, 0.55, mPelo, 8);
+  cauda.position.set(0, 0.32, -0.42);
+  cauda.rotation.x = 0.7;
+  g.add(cauda);
+  const ponta = esfera(0.07, mBranco, 0.6);
+  ponta.position.set(0, 0.42, -0.72);
+  g.add(ponta);
+  // pernas escuras
+  for (const [sx, sz] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) {
+    const perna = cilindro(0.028, 0.035, 0.26, mEscuro, 8);
+    perna.position.set(sx * 0.11, 0.13, sz * 0.26);
+    g.add(perna);
+  }
+  return g;
+}
+
+function criarCoruja() {
+  const g = new THREE.Group();
+  const mPelo = matPelo(0x8a6a4a, 0x5a4530, 0xb89868);
+  const mBarriga = mat(0xe8dcc8, { roughness: 0.9 });
+  const mAureola = mat(0xe8d4a0, { roughness: 0.8 });
+  // corpo redondo
+  const corpo = esfera(0.18, mPelo, 1.1);
+  corpo.position.y = 0.20;
+  g.add(corpo);
+  // barriga clara
+  const barriga = esfera(0.11, mBarriga, 1.1);
+  barriga.position.set(0, 0.16, 0.13);
+  g.add(barriga);
+  // cabeça
+  const cabeca = esfera(0.13, mPelo, 1.05);
+  cabeca.position.set(0, 0.38, 0.04);
+  g.add(cabeca);
+  // discos faciais
+  for (const lado of [-1, 1]) {
+    const disco = esfera(0.07, mAureola, 0.9);
+    disco.scale.z = 0.5;
+    disco.position.set(lado * 0.055, 0.40, 0.15);
+    g.add(disco);
+  }
+  // olhos grandes
+  for (const lado of [-1, 1]) {
+    const o = esfera(0.035, mat(0xfff6e0, { roughness: 0.3 }), 1);
+    o.position.set(lado * 0.055, 0.41, 0.17);
+    g.add(o);
+    const pupila = esfera(0.018, mat(0x1a1a1a, { roughness: 0.2 }), 1);
+    pupila.position.set(lado * 0.055, 0.41, 0.195);
+    g.add(pupila);
+  }
+  // bico
+  const bico = new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.06, 4), mat(0xe8a830, { roughness: 0.5 }));
+  bico.rotation.x = Math.PI / 2;
+  bico.position.set(0, 0.36, 0.19);
+  g.add(bico);
+  // orelhinhas de penas
+  for (const lado of [-1, 1]) {
+    const orelinha = new THREE.Mesh(new THREE.ConeGeometry(0.02, 0.05, 4), mPelo);
+    orelinha.position.set(lado * 0.07, 0.53, 0.02);
+    g.add(orelinha);
+  }
+  // asas
+  for (const lado of [-1, 1]) {
+    const asa = esfera(0.09, mPelo, 0.6);
+    asa.scale.z = 0.7;
+    asa.position.set(lado * 0.17, 0.22, 0);
+    asa.rotation.z = lado * 0.4;
+    g.add(asa);
+  }
+  return g;
+}
 // ══════════════════════════════════════════════════════════════
 //  Canteiros 3×3
 // ══════════════════════════════════════════════════════════════
 const canteirosMesh = [];
 const gruposPlanta = [];
+
+// ── Instâncias dos animais da floresta ─────────────────────────
+const FABRICA_MATA = { coelho: criarCoelho, veado: criarVeado, coruja: criarCoruja, raposa: criarRaposa };
+const ANIMAIS_MATA = [
+  { tipo: 'coelho', pos: [-8, -40] }, { tipo: 'coelho', pos: [7, -43] },
+  { tipo: 'coelho', pos: [-12, -45] }, { tipo: 'veado', pos: [-4, -44] },
+  { tipo: 'veado', pos: [6, -48] }, { tipo: 'veado', pos: [-10, -50] },
+  { tipo: 'coruja', pos: [-7, -46] }, { tipo: 'coruja', pos: [8, -38] },
+  { tipo: 'coruja', pos: [12, -46] }, { tipo: 'raposa', pos: [3, -45] },
+  { tipo: 'raposa', pos: [-9, -38] }, { tipo: 'raposa', pos: [10, -41] },
+];
+
+const animaisFloresta = [];
+for (const a of ANIMAIS_MATA) {
+  const g = new THREE.Group();
+  const corpo = FABRICA_MATA[a.tipo]();
+  g.add(corpo);
+  g.position.set(a.pos[0], alturaTerreno(a.pos[0], a.pos[1]), a.pos[1]);
+  g.rotation.y = Math.random() * Math.PI * 2;
+  g.userData = { tipo: 'animalMata' };
+  mundo.add(g);
+  animaisFloresta.push({
+    grupo: g, corpo, tipo: a.tipo, fase: Math.random() * 6,
+    estado: 'pastando', espera: 1 + Math.random() * 3,
+    destino: null,
+    velocidade: a.tipo === 'coelho' ? 2.6 : a.tipo === 'coruja' ? 1.4 : 1.8,
+    casa: new THREE.Vector3(a.pos[0], 0, a.pos[1]),
+  });
+}
+
+/** Sorteia um ponto de passeio dentro da floresta, perto de casa. */
+function pontoDaFloresta(pertoDe) {
+  for (let i = 0; i < 8; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const r = 2 + Math.random() * 9;
+    const x = pertoDe.x + Math.cos(a) * r;
+    const z = pertoDe.z + Math.sin(a) * r;
+    if (x > -15 && x < 15 && z > -52 && z < -31) {
+      return new THREE.Vector3(x, 0, z);
+    }
+  }
+  return pertoDe.clone();
+}
+
+function moverBichoMata(b, alvo, dt) {
+  const dir = new THREE.Vector3().subVectors(alvo, b.grupo.position);
+  dir.y = 0;
+  const d = dir.length();
+  if (d < 0.35) return true;
+  dir.normalize();
+  const passo = dt * b.velocidade;
+  const novo = resolverColisao(
+    b.grupo.position.x, b.grupo.position.z,
+    b.grupo.position.x + dir.x * passo,
+    b.grupo.position.z + dir.z * passo,
+    0.3
+  );
+  const avancou = Math.hypot(novo.x - b.grupo.position.x, novo.z - b.grupo.position.z);
+  b.grupo.position.x = novo.x;
+  b.grupo.position.z = novo.z;
+  let da = Math.atan2(dir.x, dir.z) - b.grupo.rotation.y;
+  while (da > Math.PI) da -= Math.PI * 2;
+  while (da < -Math.PI) da += Math.PI * 2;
+  b.grupo.rotation.y += da * Math.min(1, dt * 4);
+  return avancou < passo * 0.2;
+}
+
+function atualizarAnimaisMata(dt, t) {
+  const perseguidor = ATORES[atorAtivo].node.position;
+  for (const b of animaisFloresta) {
+    const d = Math.hypot(b.grupo.position.x - perseguidor.x, b.grupo.position.z - perseguidor.z);
+    if (d < 4.5) {
+      const fx = b.grupo.position.x - perseguidor.x, fz = b.grupo.position.z - perseguidor.z;
+      const n = Math.hypot(fx, fz) || 1;
+      b.destino = new THREE.Vector3(
+        Math.max(-15, Math.min(15, b.grupo.position.x + (fx / n) * 9)),
+        0,
+        Math.max(-52, Math.min(-31, b.grupo.position.z + (fz / n) * 9))
+      );
+      b.estado = 'fugindo';
+    }
+    switch (b.estado) {
+      case 'pastando':
+        b.espera -= dt;
+        if (b.espera <= 0) {
+          b.estado = 'andando';
+          b.destino = pontoDaFloresta(b.casa);
+        }
+        b.corpo.rotation.x = Math.sin(t * 2 + b.fase) * 0.06;
+        if (b.tipo === 'coruja') b.corpo.rotation.z = Math.sin(t * 1.5 + b.fase) * 0.12;
+        break;
+      case 'andando':
+      case 'fugindo': {
+        const chegou = moverBichoMata(b, b.destino, dt);
+        b.corpo.position.y = Math.abs(Math.sin(t * 9 + b.fase)) * 0.07;
+        if (chegou) {
+          b.estado = 'pastando';
+          b.espera = 2 + Math.random() * 4;
+          b.corpo.position.y = 0;
+        }
+        break;
+      }
+    }
+  }
+}
+
 {
   for (let i = 0; i < 9; i++) {
     const cx = (i % 3 - 1) * 2.1;
@@ -1341,8 +1843,8 @@ function construirPlanta(cultura, estagio) {
 const obstaculos = [];
 const addObstaculo = (x, z, r) => obstaculos.push({ x, z, r });
 
-// cercado: limites externos da área jogável
-const LIMITE = { minX: -27, maxX: 27, minZ: -27, maxZ: 19 };
+// cercado: limites externos da área jogável (norte expandido p/ floresta)
+const LIMITE = { minX: -27, maxX: 27, minZ: -52, maxZ: 19 };
 
 /** Ajusta um deslocamento para não entrar em nenhum obstáculo. */
 function resolverColisao(px, pz, nx, nz, raioCorpo) {
@@ -1989,6 +2491,8 @@ for (let i = 0; i < 9; i++) {
 // as colinas são maciças: sem isso dá para caminhar para dentro delas
 for (const [x, z, r] of COLINAS) addObstaculo(x, z, r * 0.62);
 addObstaculo(SILO_POS.x, SILO_POS.z, 0.85);
+// troncos das árvores da floresta
+for (const [x, z] of ARVORES_FLORESTA) addObstaculo(x, z, 0.5);
 
 // ── Elenco jogável ────────────────────────────────────────────
 // Cada um anda a seu jeito: a Manu tem articulações completas, o
@@ -3264,6 +3768,7 @@ function alvoDaMissao() {
     case 'ovo':       return ovosNoChao.length ? ovosNoChao[0].node.position : null;
     case 'fruta':     return frutasNoChao.length ? frutasNoChao[0].node.position : null;
     case 'pesca':     return PIER_PONTA;
+    case 'floresta':  return new THREE.Vector3(0, 0, -30);
     case 'camisa':    return camisaMesh ? camisaMesh.position : null;
     default: return null;
   }
@@ -4194,6 +4699,7 @@ function aoTocar(cx, cy) {
       if (d.tipo === 'portaCeleiro') { pedirEntrarNaCasa(); return; }
       if (d.tipo === 'lago') { encherRegador(); return; }
       if (d.tipo === 'pier') { pedirPescar(); return; }
+      if (d.tipo === 'cogumelo') { colherCogumelo(o); return; }
       if (d.tipo === 'tronco') { sacudirArvore(o); return; }
       if (d.tipo === 'ninho') { falar('É o ninho da galinha! Ela bota os ovinhos aqui 🥚', 3000); return; }
       o = o.parent;
@@ -4329,6 +4835,9 @@ function tick() {
   for (const o of ovosNoChao) {
     o.node.position.y = alturaTerreno(o.node.position.x, o.node.position.z);
   }
+  for (const b of animaisFloresta) {
+    b.grupo.position.y = alturaTerreno(b.grupo.position.x, b.grupo.position.z);
+  }
 
   // pás do moinho girando
   if (pasMoinho) pasMoinho.rotation.z += dt * 0.55;
@@ -4387,6 +4896,8 @@ function tick() {
   atualizarBorboletas(dt, t);
   atualizarPeixes(dt, t);
   atualizarPesca(dt, t);
+  atualizarVagalumes(dt, t);
+  atualizarAnimaisMata(dt, t);
 
   // Ovos: a galinha bota onde ela estiver, e o ovo fica no chão para
   // ser recolhido — em vez de virar só um número no HUD.
