@@ -819,6 +819,9 @@ const FRUTAS = {
 };
 
 const arvoresFrutiferas = [];
+// todas as árvores (fazenda + floresta), para o sistema de oclusão da
+// câmera poder deixar transparente a que estiver na frente da Manu
+const arvoresTodas = [];
 
 function arvore(x, z, escala = 1, fruta = null) {
   const g = new THREE.Group();
@@ -876,6 +879,14 @@ function arvore(x, z, escala = 1, fruta = null) {
   g.scale.setScalar(escala);
   g.rotation.y = Math.random() * Math.PI;
   mundo.add(g);
+
+  // malhas fadeáveis coletadas uma vez (não a cada quadro) — cada mesh já
+  // tem material próprio (mat()/copaMat() nunca compartilham instância),
+  // então dá para mexer na opacidade sem afetar outra árvore
+  const malhas = [];
+  g.traverse(o => { if (o.isMesh) malhas.push(o); });
+  arvoresTodas.push({ grupo: g, malhas, transp: 0 });
+
   return g;
 }
 // O 4º item marca a árvore como frutífera. Elas ficam perto do centro,
@@ -4777,6 +4788,74 @@ const ALT_CAM = 4.1;
 const ALTURA_MIRA_EXTRA = 1.5;
 let camPosicionada = false;   // evita a interpolação a partir da origem
 
+// ══════════════════════════════════════════════════════════════
+//  Oclusão de árvores: quem está entre a câmera e a Manu vira
+//  transparente, em vez de tampar a visão — comum em jogo 3D de
+//  terceira pessoa. A floresta é densa demais para viver sem isso.
+// ══════════════════════════════════════════════════════════════
+const raycasterOclusao = new THREE.Raycaster();
+const arvoresTransparentes = new Set();   // registros com transp > 0 agora
+const OPACIDADE_MIN_ARVORE = 0.16;
+
+function aplicarTransparenciaArvore(rec) {
+  const t = rec.transp;
+  const opaca = t <= 0.001;
+  for (const malha of rec.malhas) {
+    malha.material.transparent = !opaca;
+    malha.material.opacity = 1 - t * (1 - OPACIDADE_MIN_ARVORE);
+    // some da sombra também, senão a sombra da árvore "invisível" ainda
+    // escurece o chão ao redor da Manu
+    malha.castShadow = opaca;
+  }
+}
+
+function atualizarOclusaoArvores(dt, corpoAtor) {
+  // câmera nas transições/dentro do celeiro não olha pra Manu no campo;
+  // sem sentido testar oclusão nesses momentos
+  if (casa.fase !== 'fora') return;
+
+  const alvoPersonagem = new THREE.Vector3(
+    corpoAtor.position.x,
+    corpoAtor.position.y + 0.9,
+    corpoAtor.position.z
+  );
+  const distCam = camera.position.distanceTo(alvoPersonagem);
+
+  // pré-filtro barato: só testa árvores que possam estar NO CAMINHO,
+  // ou seja, a uma distância da Manu menor que a distância da câmera —
+  // evita raycast contra as ~90 árvores do mapa a cada quadro
+  const candidatas = [];
+  for (const rec of arvoresTodas) {
+    const dx = rec.grupo.position.x - alvoPersonagem.x;
+    const dz = rec.grupo.position.z - alvoPersonagem.z;
+    if (dx * dx + dz * dz < distCam * distCam) candidatas.push(rec);
+  }
+
+  const ocluindo = new Set();
+  if (candidatas.length && distCam > 0.4) {
+    const dir = new THREE.Vector3().subVectors(alvoPersonagem, camera.position).normalize();
+    raycasterOclusao.set(camera.position, dir);
+    raycasterOclusao.far = distCam - 0.5;   // para antes de alcançar a própria Manu
+    raycasterOclusao.near = 0.1;
+    const hits = raycasterOclusao.intersectObjects(candidatas.map(r => r.grupo), true);
+    for (const h of hits) {
+      const rec = candidatas.find(r => r.grupo === h.object.parent || r.malhas.includes(h.object));
+      if (rec) ocluindo.add(rec);
+    }
+  }
+
+  // atualiza quem está ocluindo agora + quem ainda estava desbotando
+  const emJogo = new Set([...ocluindo, ...arvoresTransparentes]);
+  for (const rec of emJogo) {
+    const alvo = ocluindo.has(rec) ? 1 : 0;
+    rec.transp += (alvo - rec.transp) * Math.min(1, dt * 7);
+    if (Math.abs(rec.transp - alvo) < 0.01) rec.transp = alvo;
+    aplicarTransparenciaArvore(rec);
+    if (rec.transp <= 0.001) arvoresTransparentes.delete(rec);
+    else arvoresTransparentes.add(rec);
+  }
+}
+
 function tick() {
   const dt = Math.min(relogio.getDelta(), 0.05);
   const t = relogio.elapsedTime;
@@ -5019,6 +5098,10 @@ function tick() {
   );
   camera.lookAt(miraCam);
 
+  // com a câmera já no lugar final do quadro, vê quem está tampando a
+  // Manu e some/desbota essas árvores
+  atualizarOclusaoArvores(dt, corpoAtor);
+
   // o sol acompanha quem joga, para a sombra não sair do mapa
   sol.position.set(corpoAtor.position.x + 9, 14, corpoAtor.position.z + 7);
   sol.target.position.copy(corpoAtor.position);
@@ -5050,6 +5133,7 @@ window.__jogo = {
   comecarChuva, borboletas, coracoes, NINHO_POS, LAGO_POS,
   peixesLago, PIER_INICIO, PIER_PONTA, LAGO_CENTRO, pedirPescar, pesca,
   alturaTerreno, LAGO_FLAT,
+  arvoresTodas, arvoresTransparentes, atualizarOclusaoArvores,
   get chuva() { return chuva; },
   get ouvindo() { return ouvindo; },
   irPara: (x, z) => { destino = new THREE.Vector3(x, 0, z); },
