@@ -25,17 +25,51 @@ jobs:
       - name: Run unit tests
         run: swift test --parallel
 
-  # Placeholder do build iOS completo (app + Camera/FFmpeg) — a habilitar quando houver
-  # o alvo do app (XcodeGen) e o FFmpeg.xcframework em cache. Mantido documentado, desligado.
-  #
-  # ios-build:
-  #   name: build iOS app (simulator)
-  #   runs-on: macos-14
-  #   steps:
-  #     - uses: actions/checkout@v4
-  #     - name: Build FFmpeg (cacheado)
-  #       run: ./Scripts/build-ffmpeg.sh
-  #     - name: Generate Xcode project
-  #       run: xcodegen generate
-  #     - name: Build for simulator
-  #       run: xcodebuild -scheme PocketAI -destination 'platform=iOS Simulator,name=iPhone 15' build
+  # Build iOS completo (app + Camera/FFmpeg) para o SIMULADOR — era placeholder desligado,
+  # habilitado agora que as duas pré-condições existem: o alvo do app (project.yml/XcodeGen)
+  # e o FFmpeg.xcframework cacheável (Scripts/build-ffmpeg.sh já gera a fatia arm64 de
+  # simulador). Não assina nada: só valida que o app COMPILA a cada push/PR.
+  # O .ipa instalável continua sendo o workflow separado "iOS Build" (sob demanda).
+  ios-build:
+    name: build iOS app (simulator)
+    # macos-15 (Xcode 16.x), não macos-14: o XcodeGen atual gera projeto no formato 77,
+    # que o Xcode 15.4 do macos-14 não abre (mesma razão do ios-build.yml).
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      # FFmpeg é caro de compilar; cacheia o xcframework entre execuções. Mesma chave do
+      # workflow "iOS Build", então os dois compartilham o mesmo cache.
+      - name: Cache FFmpeg xcframework
+        id: ffmpeg-cache
+        uses: actions/cache@v4
+        with:
+          path: Camera/CFFmpeg/FFmpeg.xcframework
+          key: ffmpeg-xcframework-${{ hashFiles('Scripts/build-ffmpeg.sh') }}
+
+      - name: Build FFmpeg (se não cacheado)
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: bash Scripts/build-ffmpeg.sh
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      # Sem o passo do modelo YOLO: o .mlpackage é carregado por nome em runtime
+      # (VisionObjectDetector) e Resources/ é `optional` no project.yml — logo a compilação
+      # não depende dele, e o export CoreML (torch/coremltools) levaria minutos à toa.
+      #
+      # `generic/platform=iOS Simulator` em vez de um device fixo ('name=iPhone 15'):
+      # o catálogo de simuladores muda a cada Xcode do runner, e aqui só se compila.
+      - name: Build for simulator (sem assinatura)
+        run: |
+          xcodebuild \
+            -project PocketAI.xcodeproj \
+            -scheme PocketAI \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
